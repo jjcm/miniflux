@@ -4,8 +4,11 @@
 package ui // import "miniflux.app/v2/internal/ui"
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 
+	"miniflux.app/v2/internal/crypto"
 	"miniflux.app/v2/internal/http/request"
 	"miniflux.app/v2/internal/http/response"
 	"miniflux.app/v2/internal/locale"
@@ -110,5 +113,25 @@ func (h *handler) showWebManifest(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	response.JSON(w, r, manifest)
+	responseBody, err := json.Marshal(manifest)
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+
+	// The manifest only changes when the user updates their settings, yet
+	// browsers fetch it on every page load; a private freshness window keeps
+	// that fetch off the critical path of repeat visits.
+	etag := `"` + crypto.HashFromBytes(responseBody) + `"`
+	builder := response.NewBuilder(w, r)
+	builder.WithHeader("Cache-Control", "private, max-age=3600")
+	builder.WithHeader("ETag", etag)
+	if strings.Contains(r.Header.Get("If-None-Match"), etag) {
+		builder.WithStatus(http.StatusNotModified)
+		builder.Write()
+		return
+	}
+	builder.WithHeader("Content-Type", "application/json")
+	builder.WithBodyAsBytes(responseBody)
+	builder.Write()
 }
